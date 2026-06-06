@@ -1,0 +1,890 @@
+Implementation Document
+
+Selenium NUnit Azure DevOps Manual Test Case Result Integration
+
+1. Prerequisites
+
+Required tools:
+
+• 
+
+Visual Studio 2022
+
+• 
+
+.NET 6, .NET 7, or .NET 8
+
+• 
+
+Selenium WebDriver
+
+• 
+
+NUnit
+
+• 
+
+Azure DevOps Test Plans
+
+• 
+
+Azure DevOps PAT
+
+• 
+
+Playwright .NET package
+
+Required Azure DevOps details:
+
+Organization Name
+
+Project Name
+
+Test Plan ID
+
+Test Suite ID
+
+Manual Test Case ID
+
+Test Point ID
+
+PAT Token
+
+2. NuGet Packages
+
+Install required packages:
+
+dotnet add package Selenium.WebDriver
+
+dotnet add package Selenium.Support
+
+dotnet add package NUnit
+
+dotnet add package NUnit3TestAdapter
+
+dotnet add package Microsoft.NET.Test.Sdk
+
+dotnet add package Microsoft.Playwright
+
+dotnet add package Newtonsoft.Json
+
+3. Create Azure Test Case Attribute
+
+Create file:
+
+1
+
+AzureDevOps/AzureTestCaseAttribute.cs
+
+Code:
+
+using System;
+
+namespace AutomationFramework.AzureDevOps
+
+{
+
+[AttributeUsage(AttributeTargets.Method)]
+
+public class AzureTestCaseAttribute : Attribute
+
+{
+
+public int TestCaseId { get; }
+
+public int TestPointId { get; }
+
+public AzureTestCaseAttribute(int testCaseId, int testPointId)
+
+TestCaseId = testCaseId;
+
+TestPointId = testPointId;
+
+{
+
+}
+
+}
+
+}
+
+4. Create Screenshot Helper
+
+Create file:
+
+Utilities/ScreenshotHelper.cs
+
+Code:
+
+using OpenQA.Selenium;
+
+namespace AutomationFramework.Utilities
+
+{
+
+public static class ScreenshotHelper
+
+{
+
+public static string CaptureScreenshot(IWebDriver driver, string
+
+testName)
+
+{
+
+var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
+
+string folder = Path.Combine(
+
+TestContext.CurrentContext.WorkDirectory,
+
+2
+
+"Screenshots"
+
+);
+
+Directory.CreateDirectory(folder);
+
+string filePath = Path.Combine(
+
+folder,
+
+$"{testName}_{DateTime.Now:yyyyMMdd_HHmmss}.png"
+
+);
+
+screenshot.SaveAsFile(filePath);
+
+return filePath;
+
+}
+
+}
+
+}
+
+5. Create Azure DevOps API Client Using Playwright API
+
+Create file:
+
+AzureDevOps/AzureDevOpsClient.cs
+
+Code:
+
+using Microsoft.Playwright;
+
+using System.Text;
+
+using System.Text.Json;
+
+namespace AutomationFramework.AzureDevOps
+
+{
+
+public class AzureDevOpsClient
+
+{
+
+private readonly string _organization;
+
+private readonly string _project;
+
+private readonly string _pat;
+
+private readonly int _planId;
+
+private IAPIRequestContext _request;
+
+public AzureDevOpsClient(
+
+string organization,
+
+string project,
+
+string pat,
+
+int planId)
+
+{
+
+3
+
+_organization = organization;
+
+_project = project;
+
+_pat = pat;
+
+_planId = planId;
+
+}
+
+public async Task InitAsync()
+
+{
+
+var playwright = await Playwright.CreateAsync();
+
+string token = Convert.ToBase64String(
+
+Encoding.ASCII.GetBytes($":{_pat}")
+
+);
+
+_request = await playwright.APIRequest.NewContextAsync(new()
+
+{
+
+BaseURL = $"https://dev.azure.com/{_organization}/{_project}",
+
+ExtraHTTPHeaders = new Dictionary<string, string>
+
+{ "Authorization", $"Basic {token}" },
+
+{ "Content-Type", "application/json" }
+
+{
+
+}
+
+});
+
+}
+
+public async Task<int> CreateTestRunAsync(int testPointId)
+
+{
+
+var body = new
+
+{
+
+};
+
+name = $"Automation Run - {DateTime.Now:yyyy-MM-dd HH:mm:ss}",
+
+plan = new { id = _planId },
+
+pointIds = new[] { testPointId },
+
+automated = true
+
+var response = await _request.PostAsync(
+
+"/_apis/test/runs?api-version=7.1",
+
+new() { DataObject = body }
+
+);
+
+string responseText = await response.TextAsync();
+
+if (!response.Ok)
+
+throw new Exception($"Create test run failed: {responseText}");
+
+using var doc = JsonDocument.Parse(responseText);
+
+return doc.RootElement.GetProperty("id").GetInt32();
+
+}
+
+4
+
+public async Task<int> GetResultIdAsync(int runId)
+
+{
+
+}
+
+var response = await _request.GetAsync(
+
+$"/_apis/test/Runs/{runId}/results?api-version=7.1"
+
+);
+
+string responseText = await response.TextAsync();
+
+if (!response.Ok)
+
+throw new Exception($"Get result failed: {responseText}");
+
+using var doc = JsonDocument.Parse(responseText);
+
+return doc.RootElement
+
+.GetProperty("value")[0]
+
+.GetProperty("id")
+
+.GetInt32();
+
+public async Task UpdateResultAsync(
+
+int runId,
+
+int resultId,
+
+string outcome,
+
+string errorMessage)
+
+var body = new[]
+
+{
+
+new
+
+{
+
+}
+
+};
+
+id = resultId,
+
+outcome = outcome,
+
+state = "Completed",
+
+errorMessage = errorMessage,
+
+completedDate = DateTime.UtcNow
+
+var response = await _request.PatchAsync(
+
+$"/_apis/test/Runs/{runId}/results?api-version=7.1",
+
+new() { DataObject = body }
+
+);
+
+string responseText = await response.TextAsync();
+
+if (!response.Ok)
+
+throw new Exception($"Update result failed: {responseText}");
+
+5
+
+{
+
+}
+
+public async Task AttachScreenshotAsync(
+
+int runId,
+
+int resultId,
+
+string screenshotPath)
+
+{
+
+byte[] bytes = await File.ReadAllBytesAsync(screenshotPath);
+
+var body = new
+
+{
+
+};
+
+stream = Convert.ToBase64String(bytes),
+
+fileName = Path.GetFileName(screenshotPath),
+
+comment = "Failure screenshot from Selenium automation",
+
+attachmentType = "GeneralAttachment"
+
+var response = await _request.PostAsync(
+
+$"/_apis/test/Runs/{runId}/Results/{resultId}/attachments?api-
+
+version=7.1-preview.1",
+
+new() { DataObject = body }
+
+);
+
+string responseText = await response.TextAsync();
+
+if (!response.Ok)
+
+throw new Exception($"Attach screenshot failed: 
+
+{responseText}");
+
+}
+
+}
+
+}
+
+6. Create Base Test Class
+
+Create file:
+
+Tests/BaseTest.cs
+
+Code:
+
+using AutomationFramework.AzureDevOps;
+
+using AutomationFramework.Utilities;
+
+using NUnit.Framework.Interfaces;
+
+using OpenQA.Selenium;
+
+using OpenQA.Selenium.Chrome;
+
+6
+
+namespace AutomationFramework.Tests
+
+{
+
+public class BaseTest
+
+{
+
+protected IWebDriver driver;
+
+private readonly string organization = "your-organization";
+
+private readonly string project = "your-project";
+
+private readonly int planId = 10;
+
+[SetUp]
+
+public void Setup()
+
+{
+
+}
+
+driver = new ChromeDriver();
+
+driver.Manage().Window.Maximize();
+
+[TearDown]
+
+public async Task TearDown()
+
+{
+
+}
+
+try
+
+{
+
+}
+
+await UpdateAzureDevOpsResult();
+
+finally
+
+{
+
+}
+
+driver?.Quit();
+
+private async Task UpdateAzureDevOpsResult()
+
+{
+
+var method = GetType().GetMethod(
+
+TestContext.CurrentContext.Test.MethodName
+
+);
+
+var attr = method?
+
+.GetCustomAttributes(typeof(AzureTestCaseAttribute), false)
+
+.FirstOrDefault() as AzureTestCaseAttribute;
+
+if (attr == null)
+
+return;
+
+string pat = Environment.GetEnvironmentVariable("AZURE_DEVOPS_PAT");
+
+if (string.IsNullOrWhiteSpace(pat))
+
+throw new Exception("AZURE_DEVOPS_PAT environment variable is 
+
+missing.");
+
+7
+
+var client = new AzureDevOpsClient(
+
+organization,
+
+project,
+
+pat,
+
+planId
+
+);
+
+await client.InitAsync();
+
+int runId = await client.CreateTestRunAsync(attr.TestPointId);
+
+int resultId = await client.GetResultIdAsync(runId);
+
+var status = TestContext.CurrentContext.Result.Outcome.Status;
+
+string errorMessage = TestContext.CurrentContext.Result.Message;
+
+string outcome = status switch
+
+{
+
+};
+
+TestStatus.Passed => "Passed",
+
+TestStatus.Skipped => "NotExecuted",
+
+_ => "Failed"
+
+await client.UpdateResultAsync(
+
+runId,
+
+resultId,
+
+outcome,
+
+errorMessage
+
+);
+
+if (outcome == "Failed")
+
+{
+
+string screenshotPath = ScreenshotHelper.CaptureScreenshot(
+
+driver,
+
+TestContext.CurrentContext.Test.Name
+
+);
+
+await client.AttachScreenshotAsync(
+
+runId,
+
+resultId,
+
+screenshotPath
+
+);
+
+}
+
+}
+
+}
+
+}
+
+8
+
+7. Create Selenium Page Object
+
+Example:
+
+Pages/LoginPage.cs
+
+Code:
+
+using OpenQA.Selenium;
+
+namespace AutomationFramework.Pages
+
+{
+
+public class LoginPage
+
+{
+
+private readonly IWebDriver driver;
+
+public LoginPage(IWebDriver driver)
+
+{
+
+}
+
+this.driver = driver;
+
+private IWebElement Username => driver.FindElement(By.Id("username"));
+
+private IWebElement Password => driver.FindElement(By.Id("password"));
+
+private IWebElement LoginButton => driver.FindElement(By.Id("login"));
+
+public void Login(string username, string password)
+
+Username.SendKeys(username);
+
+Password.SendKeys(password);
+
+LoginButton.Click();
+
+{
+
+}
+
+}
+
+}
+
+8. Create Test Case
+
+using AutomationFramework.AzureDevOps;
+
+using AutomationFramework.Pages;
+
+using NUnit.Framework;
+
+namespace AutomationFramework.Tests
+
+{
+
+public class LoginTests : BaseTest
+
+{
+
+9
+
+[Test]
+
+[AzureTestCase(testCaseId: 12345, testPointId: 300)]
+
+public void TC12345_Login_With_Valid_User_Should_Pass()
+
+{
+
+driver.Navigate().GoToUrl("https://your-application-url.com");
+
+var loginPage = new LoginPage(driver);
+
+loginPage.Login("admin", "password");
+
+Assert.That(driver.Title, Does.Contain("Home"));
+
+}
+
+}
+
+}
+
+9. Azure Pipeline YAML
+
+Create file:
+
+azure-pipelines.yml
+
+Code:
+
+trigger:
+
+- main
+
+pool:
+
+vmImage: 'windows-latest'
+
+variables:
+
+buildConfiguration: 'Release'
+
+steps:
+
+- task: UseDotNet@2
+
+displayName: Install .NET SDK
+
+inputs:
+
+packageType: 'sdk'
+
+version: '8.x'
+
+- script: dotnet restore
+
+displayName: Restore NuGet packages
+
+- script: dotnet build --configuration $(buildConfiguration)
+
+displayName: Build solution
+
+10
+
+- script: dotnet test --configuration $(buildConfiguration) --logger trx
+
+displayName: Run Selenium NUnit Tests
+
+env:
+
+AZURE_DEVOPS_PAT: $(AZURE_DEVOPS_PAT)
+
+- task: PublishTestResults@2
+
+displayName: Publish TRX Test Results
+
+inputs:
+
+testResultsFormat: 'VSTest'
+
+testResultsFiles: '**/*.trx'
+
+failTaskOnFailedTests: false
+
+10. Azure Pipeline Secret Variable
+
+In Azure DevOps:
+
+Pipeline
+
+→ Edit Pipeline
+→ Variables
+→ New Variable
+→ Name: AZURE_DEVOPS_PAT
+→ Value: your PAT
+→ Keep this value secret: Yes
+
+11. Execution Flow
+
+When pipeline runs:
+
+1. 
+2. 
+
+NUnit test starts
+Selenium opens browser
+
+3. 
+
+Test steps execute
+
+4. 
+
+NUnit assertion passes or fails
+
+5. 
+
+TearDown starts
+
+6. 
+
+Azure DevOps test run is created
+
+7. 
+
+Test result ID is fetched
+
+8. 
+
+Result is updated as Passed or Failed
+
+9. 
+
+Screenshot is uploaded for failed tests
+
+10. 
+
+Browser closes
+
+12. Error Handling
+
+Recommended validations:
+
+• 
+
+If PAT is missing, stop execution
+
+11
+
+• 
+
+If Test Point ID is invalid, log API error
+
+• 
+
+If screenshot upload fails, do not block result update
+
+• 
+
+If Azure DevOps API fails, log full response
+
+• 
+
+If test case attribute is missing, skip Azure DevOps update
+
+13. Best Practices
+
+• 
+
+Keep one AzureDevOpsClient class reusable
+
+• 
+
+Do not hardcode PAT
+
+• 
+
+Maintain test case mapping clearly
+
+• 
+
+Use Test Point ID, not only Test Case ID
+
+• 
+
+Capture screenshot before driver quits
+
+• 
+
+Use meaningful automation test names
+
+• 
+
+Keep Azure DevOps update logic in BaseTest
+
+• 
+
+Avoid putting API logic inside actual test methods
+
+14. Final Deliverable
+
+After implementation, each automated test will:
+
+Execute Selenium steps
+
+Capture NUnit result
+
+Create Azure DevOps test run
+
+Update linked manual test case result
+
+Attach screenshot on failure
+
+Show Passed/Failed status in Azure DevOps Test Plans
+
+12
+
+

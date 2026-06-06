@@ -1,0 +1,33 @@
+trigger:
+- main
+
+pool:
+  vmImage: 'windows-latest'
+
+variables:
+  buildConfiguration: 'Release'
+
+steps:
+- task: UseDotNet@2
+  displayName: Install .NET SDK
+  inputs:
+    packageType: 'sdk'
+    version: '8.x'
+
+- script: dotnet restore
+  displayName: Restore NuGet packages
+
+- script: dotnet build --configuration $(buildConfiguration)
+  displayName: Build solution
+
+- script: dotnet test --configuration $(buildConfiguration) --logger trx
+  displayName: Run Selenium NUnit Tests
+  env:
+    AZURE_DEVOPS_PAT: $(AZURE_DEVOPS_PAT)
+
+- task: PublishTestResults@2
+  displayName: Publish TRX Test Results
+  inputs:
+    testResultsFormat: 'VSTest'
+    testResultsFiles: '**/*.trx'
+    failTaskOnFailedTests: false
